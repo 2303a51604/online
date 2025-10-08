@@ -1,0 +1,319 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Ride Hailing — OOP + Behavioral Patterns Demo</title>
+  <style>
+    body{font-family:system-ui,Segoe UI,Roboto,Arial;margin:20px;background:#f6f8fa}
+    .card{background:#fff;border-radius:8px;box-shadow:0 6px 18px rgba(20,20,40,0.08);padding:16px;margin-bottom:12px}
+    label{display:block;margin-top:8px}
+    input,select,button{padding:8px;border-radius:6px;border:1px solid #d7dbe0}
+    .flex{display:flex;gap:8px;align-items:center}
+    .row{display:flex;gap:12px}
+    .muted{color:#666;font-size:0.9rem}
+    #notifications{min-height:80px;border:1px dashed #e0e4e8;padding:8px;border-radius:6px}
+    .note{padding:8px;border-radius:6px;background:#f1f8ff;margin-bottom:6px}
+  </style>
+</head>
+<body>
+  <h2>Ride-hailing App — OOP + Behavioral Patterns (Demo)</h2>
+  <p class="muted">This single-file demo implements Observer, Strategy, and Command patterns using ES6 classes. Use the UI below to simulate booking a ride, driver accepting/canceling and calculating fares with different strategies.</p>
+
+  <div class="card">
+    <h3>Create Ride Request</h3>
+    <div class="row">
+      <div style="flex:1">
+        <label>Rider Name<input id="riderName" placeholder="Alice"/></label>
+        <label>Distance (km)<input id="distance" type="number" value="5" min="0"/></label>
+      </div>
+      <div style="flex:1">
+        <label>Estimated Time (min)<input id="time" type="number" value="12" min="0"/></label>
+        <label>Fare Strategy
+          <select id="fareStrategy">
+            <option value="normal">Normal</option>
+            <option value="surge">Surge (x1.8)</option>
+            <option value="discount">Discount (20% off)</option>
+          </select>
+        </label>
+      </div>
+    </div>
+    <div style="margin-top:12px" class="flex">
+      <button id="btnCreate">Book Ride (Command)</button>
+      <button id="btnCancelSelected">Cancel Selected Ride (Command)</button>
+      <button id="btnRateSelected">Rate Selected Ride (Command)</button>
+      <select id="rideList" style="flex:1"></select>
+    </div>
+  </div>
+
+  <div class="card">
+    <h3>Drivers (simulate accept/cancel)</h3>
+    <div class="row">
+      <div style="flex:1">
+        <label>Driver Name<input id="driverName" placeholder="Bob" /></label>
+        <label>Driver ID<input id="driverId" placeholder="drv-1" /></label>
+      </div>
+      <div style="flex-direction:column;display:flex;gap:8px;align-items:flex-start">
+        <button id="btnDriverAccept">Driver Accepts Selected Ride</button>
+        <button id="btnDriverCancel">Driver Cancels Selected Ride</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h3>Notifications</h3>
+    <div id="notifications"></div>
+  </div>
+
+  <div class="card">
+    <h3>Command Log</h3>
+    <div id="cmdLog" class="muted"></div>
+  </div>
+
+  <script>
+    /***** Simple EventEmitter (Observer Pattern foundation) *****/
+    class EventEmitter {
+      constructor() { this.listeners = {}; }
+      on(event, fn) {
+        if (!this.listeners[event]) this.listeners[event] = new Set();
+        this.listeners[event].add(fn);
+      }
+      off(event, fn) {
+        if (!this.listeners[event]) return;
+        this.listeners[event].delete(fn);
+      }
+      emit(event, ...args) {
+        if (!this.listeners[event]) return;
+        for (const fn of Array.from(this.listeners[event])) fn(...args);
+      }
+    }
+
+    /***** Fare Strategies (Strategy Pattern) *****/
+    class FareStrategy {
+      calculate(distanceKm, timeMin) { throw new Error('implement'); }
+    }
+    class NormalFareStrategy extends FareStrategy {
+      constructor(){ super(); this.base = 30; this.perKm = 10; this.perMin = 1; }
+      calculate(d,t){ return this.base + (this.perKm*d) + (this.perMin*t); }
+    }
+    class SurgeFareStrategy extends FareStrategy {
+      constructor(multiplier=1.8){ super(); this.multiplier = multiplier; this.inner = new NormalFareStrategy(); }
+      calculate(d,t){ return Math.round(this.inner.calculate(d,t) * this.multiplier); }
+    }
+    class DiscountFareStrategy extends FareStrategy {
+      constructor(discountPct=20){ super(); this.discountPct = discountPct; this.inner = new NormalFareStrategy(); }
+      calculate(d,t){ const raw = this.inner.calculate(d,t); return Math.round(raw * (1 - this.discountPct/100)); }
+    }
+
+    /***** Command Pattern: base Command + concrete commands *****/
+    class Command { execute() { throw new Error('execute'); } }
+
+    // Receiver: the RideService performs the real actions
+    class RideService extends EventEmitter {
+      constructor(){
+        super();
+        this.rides = new Map(); // rideId -> ride
+        this.nextId = 1;
+      }
+      createRide(riderName,distance,time, fareStrategy){
+        const ride = {
+          id: 'ride-'+(this.nextId++),
+          riderName, distance, time, fareStrategy, status: 'REQUESTED', driver: null, rating: null
+        };
+        this.rides.set(ride.id, ride);
+        // initially, rider UI subscribes to ride notifications
+        this.emit('rideCreated', ride);
+        return ride;
+      }
+      assignDriver(rideId, driver){
+        const ride = this.rides.get(rideId);
+        if (!ride) throw new Error('ride not found');
+        ride.driver = driver;
+        this.emit(`ride:${rideId}:driverAssigned`, driver, ride);
+      }
+      driverAccepts(rideId, driver){
+        const ride = this.rides.get(rideId);
+        if (!ride) return;
+        ride.status = 'ACCEPTED';
+        this.emit(`ride:${rideId}:accepted`, {driver, ride});
+      }
+      driverCancels(rideId, driver, reason='driver_cancelled'){
+        const ride = this.rides.get(rideId);
+        if (!ride) return;
+        ride.status = 'CANCELLED_BY_DRIVER';
+        this.emit(`ride:${rideId}:cancelled`, {driver, reason, ride});
+      }
+      cancelRideByRider(rideId){
+        const ride = this.rides.get(rideId);
+        if (!ride) return;
+        ride.status = 'CANCELLED_BY_RIDER';
+        this.emit(`ride:${rideId}:cancelledByRider`, {ride});
+      }
+      rateRide(rideId, rating){
+        const ride = this.rides.get(rideId);
+        if (!ride) return;
+        ride.rating = rating;
+        this.emit(`ride:${rideId}:rated`, {ride, rating});
+      }
+      getRide(rideId){ return this.rides.get(rideId); }
+    }
+
+    // Concrete Commands
+    class BookRideCommand extends Command {
+      constructor(service, riderName, distance, time, fareStrategy){ super(); this.service = service; this.riderName = riderName; this.distance = distance; this.time = time; this.fareStrategy = fareStrategy; this.ride = null; }
+      execute(){ this.ride = this.service.createRide(this.riderName, this.distance, this.time, this.fareStrategy); return this.ride; }
+    }
+    class CancelRideCommand extends Command {
+      constructor(service, rideId){ super(); this.service = service; this.rideId = rideId; }
+      execute(){ this.service.cancelRideByRider(this.rideId); }
+    }
+    class RateRideCommand extends Command {
+      constructor(service, rideId, rating){ super(); this.service = service; this.rideId = rideId; this.rating = rating; }
+      execute(){ this.service.rateRide(this.rideId, this.rating); }
+    }
+
+    // Invoker
+    class CommandInvoker {
+      constructor(){ this.history = []; }
+      invoke(cmd){ const res = cmd.execute(); this.history.push({cmd, res, time: Date.now()}); return res; }
+    }
+
+    /***** Domain objects: Driver & Rider (simple) *****/
+    class Driver extends EventEmitter {
+      constructor(id,name){ super(); this.id = id; this.name = name; }
+      acceptRide(rideService, rideId){
+        // Notify service that driver accepted -> service will emit to observers
+        rideService.driverAccepts(rideId, {id:this.id,name:this.name});
+      }
+      cancelRide(rideService, rideId){ rideService.driverCancels(rideId, {id:this.id,name:this.name}, 'changed_mind'); }
+    }
+
+    /***** Small UI glue & wiring demonstrating Observer pattern *******/
+    const service = new RideService();
+    const invoker = new CommandInvoker();
+
+    // helper to pick strategy instance based on selection
+    function strategyFor(key){
+      if (key === 'normal') return new NormalFareStrategy();
+      if (key === 'surge') return new SurgeFareStrategy(1.8);
+      if (key === 'discount') return new DiscountFareStrategy(20);
+      return new NormalFareStrategy();
+    }
+
+    // UI nodes
+    const riderNameInput = document.getElementById('riderName');
+    const distanceInput = document.getElementById('distance');
+    const timeInput = document.getElementById('time');
+    const fareSel = document.getElementById('fareStrategy');
+    const btnCreate = document.getElementById('btnCreate');
+    const notifications = document.getElementById('notifications');
+    const rideList = document.getElementById('rideList');
+    const cmdLog = document.getElementById('cmdLog');
+    const btnCancelSelected = document.getElementById('btnCancelSelected');
+    const btnRateSelected = document.getElementById('btnRateSelected');
+
+    const driverNameInput = document.getElementById('driverName');
+    const driverIdInput = document.getElementById('driverId');
+    const btnDriverAccept = document.getElementById('btnDriverAccept');
+    const btnDriverCancel = document.getElementById('btnDriverCancel');
+
+    function appendNotification(text){ const n = document.createElement('div'); n.className='note'; n.textContent = text; notifications.prepend(n); }
+
+    // When a ride is created, subscribe the 'rider UI' (observer) to that ride's events
+    service.on('rideCreated', (ride) => {
+      // Fill ride in dropdown
+      const opt = document.createElement('option'); opt.value = ride.id; opt.text = `${ride.id} — ${ride.riderName} — ${ride.status}`;
+      rideList.appendChild(opt);
+
+      // Rider subscribes to ride accept/cancel events using event channel ride:<id>... (Observer)
+      const acceptedChannel = `ride:${ride.id}:accepted`;
+      const cancelledChannel = `ride:${ride.id}:cancelled`;
+      const ratedChannel = `ride:${ride.id}:rated`;
+
+      const onAccepted = ({driver, ride}) => {
+        appendNotification(`Ride ${ride.id} ACCEPTED by ${driver.name} (driverId=${driver.id}). Fare = ₹${ride.fareStrategy.calculate(ride.distance, ride.time)}.`);
+        // update dropdown label
+        updateRideOptionLabel(ride.id, `${ride.id} — ${ride.riderName} — ${ride.status}`);
+      };
+      const onCancelled = ({driver, reason, ride}) => {
+        appendNotification(`Ride ${ride.id} CANCELLED by driver ${driver.name} (reason=${reason}).`);
+        updateRideOptionLabel(ride.id, `${ride.id} — ${ride.riderName} — ${ride.status}`);
+      };
+      const onRated = ({ride, rating}) => {
+        appendNotification(`Ride ${ride.id} RATED: ${rating}/5.`);
+      };
+
+      service.on(acceptedChannel, onAccepted);
+      service.on(cancelledChannel, onCancelled);
+      service.on(ratedChannel, onRated);
+
+      // store references so we could unsubscribe later if desired (not used in this simple demo)
+      ride._observers = {acceptedChannel, cancelledChannel, ratedChannel, onAccepted, onCancelled, onRated};
+    });
+
+    function updateRideOptionLabel(rideId, label){ for (const opt of rideList.options){ if (opt.value === rideId){ opt.text = label; break; } } }
+
+    // Create ride -> wrapped in a Command
+    btnCreate.addEventListener('click', ()=>{
+      const riderName = riderNameInput.value || 'Anonymous';
+      const distance = Number(distanceInput.value) || 0;
+      const time = Number(timeInput.value) || 0;
+      const stratKey = fareSel.value;
+      const stratInstance = strategyFor(stratKey);
+
+      const cmd = new BookRideCommand(service, riderName, distance, time, stratInstance);
+      const ride = invoker.invoke(cmd);
+      appendLog(`BookRideCommand executed -> ${ride.id}`);
+
+      // Show immediate estimated fare (strategy applied)
+      const fare = stratInstance.calculate(distance, time);
+      appendNotification(`Estimate for ${ride.id}: ₹${fare} (${stratKey})`);
+    });
+
+    // Cancel selected ride via Command
+    btnCancelSelected.addEventListener('click', ()=>{
+      const rideId = rideList.value; if(!rideId){ appendNotification('Select a ride to cancel'); return; }
+      const cmd = new CancelRideCommand(service, rideId);
+      invoker.invoke(cmd);
+      appendLog(`CancelRideCommand executed -> ${rideId}`);
+      appendNotification(`You cancelled ride ${rideId}.`);
+    });
+
+    // Rate selected ride via Command
+    btnRateSelected.addEventListener('click', ()=>{
+      const rideId = rideList.value; if(!rideId){ appendNotification('Select a ride to rate'); return; }
+      const rating = prompt('Rate 1-5');
+      if (!rating) return;
+      const cmd = new RateRideCommand(service, rideId, Number(rating));
+      invoker.invoke(cmd);
+      appendLog(`RateRideCommand executed -> ${rideId} = ${rating}`);
+    });
+
+    // Driver accept/cancel
+    btnDriverAccept.addEventListener('click', ()=>{
+      const rideId = rideList.value; if(!rideId){ appendNotification('Select a ride for driver actions'); return; }
+      const driverName = driverNameInput.value || 'DriverX';
+      const driverId = driverIdInput.value || 'drv-unknown';
+      const driver = new Driver(driverId, driverName);
+      // simulate driver accepts - Service will emit accepted event (observers receive it)
+      driver.acceptRide(service, rideId);
+      appendLog(`Driver ${driverName} accepted ${rideId}`);
+    });
+    btnDriverCancel.addEventListener('click', ()=>{
+      const rideId = rideList.value; if(!rideId){ appendNotification('Select a ride for driver actions'); return; }
+      const driverName = driverNameInput.value || 'DriverX';
+      const driverId = driverIdInput.value || 'drv-unknown';
+      const driver = new Driver(driverId, driverName);
+      driver.cancelRide(service, rideId);
+      appendLog(`Driver ${driverName} cancelled ${rideId}`);
+    });
+
+    function appendLog(text){ const t = new Date().toLocaleTimeString(); cmdLog.innerHTML = `<div>${t} — ${text}</div>` + cmdLog.innerHTML; }
+
+    // small demonstration: automatically pick first ride in dropdown when added
+    const observer = new MutationObserver(()=>{ if (rideList.options.length>0) rideList.selectedIndex = rideList.options.length-1; });
+    observer.observe(rideList, {childList:true});
+
+  </script>
+</body>
+</html>
